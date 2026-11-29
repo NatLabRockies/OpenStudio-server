@@ -12,6 +12,7 @@ module ResqueJobs
     def self.perform(analysis_type, analysis_id, job_id, options = {})
       # TODO: error handling and logging around looking up analysis and detecting start/complete
       analysis = Analysis.find(analysis_id)
+      wait_for_earlier_jobs(analysis, job_id) if StartOrder.batch_run?(analysis_type)
       # this will handle unzipping to osdata volume and running any initialization scripts
       analysis.run_initialization
     rescue StandardError => e
@@ -24,6 +25,17 @@ module ResqueJobs
         Rails.logger.error "Could not mark analysis #{analysis_id} as failed: #{mark_error.message}"
       end
       raise
+    end
+
+    # A batch_run start waits for the earlier jobs of the same analysis (e.g. lhs making the data
+    # points); see StartOrder. Timeout from ANALYSIS_START_ORDER_TIMEOUT (seconds, default 3600).
+    def self.wait_for_earlier_jobs(analysis, job_id)
+      job = Job.find(job_id)
+      earlier = -> { analysis.jobs.where(:index.lt => job.index).all? { |j| j.reload.status == 'completed' } }
+      timeout = Integer(ENV.fetch('ANALYSIS_START_ORDER_TIMEOUT', StartOrder::DEFAULT_TIMEOUT))
+      return if StartOrder.wait(earlier_done: earlier, timeout: timeout)
+
+      Rails.logger.warn "InitializeAnalysis: earlier jobs of analysis #{analysis.id} not completed after #{timeout} s; starting #{job.analysis_type} anyway"
     end
 
     # after_perform hooks only called if job completes successfully
